@@ -87,6 +87,11 @@ class PostProcess(nn.Module):
         scores, labels, topk_boxes = self._select_topk(out_logits)
         boxes = self._gather_and_scale_boxes(out_bbox, topk_boxes, target_sizes)
 
+        # The legacy VIAME head emits (B, Q, K, 3); pose-head keypoints carry at least 8 channels.
+        if out_keypoints is not None and out_keypoints.shape[-1] == 3:
+            return self._postprocess_legacy_keypoints(
+                out_masks, out_keypoints, scores, labels, boxes, topk_boxes, target_sizes, score_threshold
+            )
         if out_masks is not None and out_keypoints is not None:
             return self._postprocess_masks_and_keypoints(
                 out_masks, out_keypoints, scores, labels, boxes, topk_boxes, target_sizes, score_threshold
@@ -374,6 +379,57 @@ class PostProcess(nn.Module):
                 keypoints, precision = keypoints[sel], precision[sel]
             result["keypoints"] = keypoints
             result["keypoint_precision_cholesky"] = precision
+        return results
+
+    def _postprocess_legacy_keypoints(
+        self,
+        out_masks: torch.Tensor | None,
+        out_keypoints: torch.Tensor,
+        scores: torch.Tensor,
+        labels: torch.Tensor,
+        boxes: torch.Tensor,
+        topk_boxes: torch.Tensor,
+        target_sizes: torch.Tensor,
+        score_threshold: float | None = None,
+    ) -> list[dict[str, torch.Tensor]]:
+        """Attach the legacy head's class-agnostic keypoints to the selected detections.
+
+        Args:
+            out_masks: Optional raw mask logits with shape ``(B, Q, Hm, Wm)``.
+            out_keypoints: Keypoints with shape ``(B, Q, K, 3)`` as normalized ``(x, y)`` and a visibility logit.
+            scores: Selected object scores; left unchanged (no uncertainty fusion).
+            labels: Selected class labels.
+            boxes: Selected absolute boxes.
+            topk_boxes: Selected query indices.
+            target_sizes: Per-image ``(height, width)`` tensor.
+            score_threshold: Optional confidence threshold, applied only together with masks.
+
+        Returns:
+            One result dict per image with scores, labels, boxes, optional masks, and ``keypoints`` of shape
+            ``(N, K, 3)`` holding pixel ``(x, y)`` and a visibility probability.
+        """
+        if out_masks is not None:
+            results = self._postprocess_masks(
+                out_masks,
+                scores,
+                labels,
+                boxes,
+                topk_boxes,
+                target_sizes,
+                self.upsample_masks_to_image_size,
+                score_threshold=score_threshold,
+            )
+        else:
+            score_threshold = None
+            results = self._postprocess_boxes(scores, labels, boxes)
+        for i, result in enumerate(results):
+            keypoints = out_keypoints[i].index_select(0, topk_boxes[i])
+            if score_threshold is not None:
+                # Same predicate as `_postprocess_masks`, so the rows stay aligned with its masks.
+                keypoints = keypoints[(scores[i] > score_threshold).nonzero(as_tuple=True)[0]]
+            img_h, img_w = target_sizes[i].unbind(0)
+            scale = torch.stack([img_w, img_h]).to(keypoints.dtype)
+            result["keypoints"] = torch.cat([keypoints[..., :2] * scale, keypoints[..., 2:3].sigmoid()], dim=-1)
         return results
 
     def _postprocess_keypoints(
