@@ -13,7 +13,7 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from enum import Enum
 from pathlib import Path
-from typing import Any, ClassVar, Dict, Literal, Optional, TypeAlias
+from typing import Any, ClassVar, Dict, List, Literal, Optional, TypeAlias, Union
 
 import torch
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
@@ -1473,7 +1473,10 @@ class TrainConfig(BaseConfig):
     # comparable to a full-resolution run — small objects can collapse to empty masks at the
     # lower resolution, and IoU is computed on a coarser pixel grid either way.
     eval_masks_head_resolution: bool = False
-    aug_config: Optional[Dict[str, Any]] = None
+    # A list of single-key dicts is equivalent to the dict form and is the only way to express
+    # a preset that repeats a transform (e.g. two ChannelSubset entries, one per group of
+    # channels), which a dict keyed by transform name cannot hold.
+    aug_config: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None
     scale_jitter: bool = True
     # Opt-in, training split only. A failed image read (missing, truncated or I/O-failed file) is retried, and an
     # image that stays unreadable is replaced by the next readable sample and logged as an error, so one bad file

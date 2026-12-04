@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `ChannelSubset` applies transforms to selected channels, with `AUG_MOTION_*` presets for motion-infused inputs; `aug_config` also takes a list. (VIAME fork)
+
 - Tests that each plane of an RGBA or LA image is resized on its own. (VIAME fork)
 
 - Tests that the sanity-check validation pass saves no checkpoint and leaves the best EMA metric alone. (VIAME fork)
