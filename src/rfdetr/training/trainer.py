@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import warnings
 from collections.abc import Sequence
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -863,6 +864,11 @@ def build_trainer(
     _effective_grad_accum_steps = trainer_kwargs.get("accumulate_grad_batches", tc.grad_accum_steps)
     _static_graph_eligible = not has_keypoints and _effective_grad_accum_steps <= 1
 
+    # A DDPStrategy object is the only way to set the process-group timeout: the registry
+    # strings construct the strategy with PTL's 30-minute default, and nothing else overrides it.
+    ddp_timeout = timedelta(seconds=int(tc.ddp_timeout_seconds)) if tc.ddp_timeout_seconds else None
+    ddp_kwargs: dict[str, Any] = {"timeout": ddp_timeout} if ddp_timeout is not None else {}
+
     # Transparently replace fork-based DDP with spawn-based DDP — see the
     # module-level comment block above _InteractiveSpawnLauncher for rationale.
     if strategy_name in ("ddp_notebook", "ddp_spawn"):
@@ -871,6 +877,7 @@ def build_trainer(
             find_unused_parameters=True,
             static_graph=_static_graph_eligible,
             gradient_as_bucket_view=_static_graph_eligible,
+            **ddp_kwargs,
         )
         _logger.info(
             "%s → spawn-based DDP to avoid OpenMP thread pool corruption after fork (static_graph=%s).",
@@ -894,6 +901,7 @@ def build_trainer(
             find_unused_parameters=True,
             static_graph=_static_graph_eligible,
             gradient_as_bucket_view=_static_graph_eligible,
+            **ddp_kwargs,
         )
         if strategy_name == "auto":
             _logger.info(
@@ -906,6 +914,28 @@ def build_trainer(
                 "strategy='ddp' → DDPStrategy(find_unused_parameters=True, static_graph=%s).",
                 _static_graph_eligible,
             )
+    elif ddp_timeout is not None and strategy_name in (
+        "ddp_find_unused_parameters_true",
+        "ddp_find_unused_parameters_false",
+    ):
+        # "ddp_fork" is deliberately absent: it also selects a start method, which
+        # this reconstruction from the bare strategy name would silently drop.
+        strategy = _DDPStrategy(
+            find_unused_parameters=strategy_name.endswith("find_unused_parameters_true"), **ddp_kwargs
+        )
+        _logger.info(
+            "%s → DDPStrategy(timeout=%ss) so a lagging rank is not aborted at PTL's 30-minute default.",
+            strategy_name,
+            int(tc.ddp_timeout_seconds),
+        )
+    elif ddp_timeout is not None and isinstance(strategy, str):
+        warnings.warn(
+            f"ddp_timeout_seconds is ignored for strategy={strategy!r}: the process-group timeout can only "
+            f"be set on an explicit DDP strategy ('ddp', 'ddp_find_unused_parameters_true'/'_false', "
+            f"'ddp_spawn', 'ddp_notebook'), not on a registry alias that PTL resolves itself.",
+            UserWarning,
+            stacklevel=2,
+        )
     sharded = _is_sharded_strategy(strategy)
     xla_multi_device = xla_accelerator and not _xla_resolves_to_single_device(devices, num_nodes)
     enable_ema = bool(tc.use_ema) and not sharded and not xla_multi_device
