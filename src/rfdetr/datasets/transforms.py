@@ -170,6 +170,12 @@ GEOMETRIC_TRANSFORMS = {
 # Albumentations container/meta transforms that hold nested transforms
 ALBUMENTATIONS_CONTAINERS = frozenset({"OneOf", "SomeOf", "Sequential"})
 
+# Container transforms defined here rather than by albumentations.
+CUSTOM_CONTAINERS = frozenset({"ChannelSubset"})
+
+# Everything that takes a nested ``transforms`` list.
+CONTAINER_TRANSFORMS = ALBUMENTATIONS_CONTAINERS | CUSTOM_CONTAINERS
+
 # Config name for the conditional-cap resize transform built by _capped_longest_max_size_cls().
 _CAPPED_LONGEST_MAX_SIZE_NAME = "CappedLongestMaxSize"
 
@@ -200,6 +206,65 @@ def _capped_longest_max_size_cls() -> type:
             return resolved
 
     return CappedLongestMaxSize
+
+
+@cache
+def _channel_subset_cls() -> type:
+    """Build the ``ChannelSubset`` transform class.
+
+    Lazily defined (not at module scope) so importing this module never requires Albumentations to be installed.
+
+    Returns:
+        An ``ImageOnlyTransform`` subclass applying nested transforms to a subset of the image's channels.
+    """
+
+    class ChannelSubset(alb.ImageOnlyTransform):  # type: ignore[misc]
+        """Apply nested transforms to a subset of the image's channels, leaving the rest untouched.
+
+        Photometric augmentation assumes an intensity image; on a channel that encodes motion a brightness offset
+        invents motion in stationary background and a hue rotation blends unrelated channels. This splits the image,
+        runs the nested transforms (each with its own probability) on the selected channels alone and writes the
+        result back. It never moves a pixel, so it is not geometric and bounding boxes are unaffected.
+
+        Args:
+            channels: Channel indices to augment, e.g. ``[0, 1, 2]`` for the RGB planes of an RGB+flow image.
+            transforms: Already-constructed albumentations transforms to run on those channels.
+            p: Probability of applying this wrapper at all.
+        """
+
+        def __init__(self, channels: Sequence[int], transforms: Sequence[Any], p: float = 1.0) -> None:
+            super().__init__(p=p)
+            if not channels:
+                raise ValueError("'ChannelSubset.channels' must be a non-empty list of channel indices")
+            if not transforms:
+                raise ValueError("'ChannelSubset.transforms' must contain at least one transform")
+            self.channels = [int(c) for c in channels]
+            self.transforms = list(transforms)
+
+        def apply(self, img: NDArray[Any], **params: Any) -> NDArray[Any]:
+            if img.ndim != 3:
+                raise ValueError(f"ChannelSubset expects an HxWxC image, got shape {img.shape}")
+
+            channel_count = img.shape[2]
+            out_of_range = [c for c in self.channels if not 0 <= c < channel_count]
+            if out_of_range:
+                raise ValueError(
+                    f"ChannelSubset channels {out_of_range} are out of range for a {channel_count}-channel image. "
+                    f"Check that the preset matches the channel layout the augmentation pipeline produces."
+                )
+
+            subset = np.ascontiguousarray(img[:, :, self.channels])
+            for transform in self.transforms:
+                subset = transform(image=subset)["image"]
+
+            augmented = img.copy()
+            augmented[:, :, self.channels] = subset
+            return augmented
+
+        def get_transform_init_args_names(self) -> tuple[str, ...]:
+            return ("channels", "transforms")
+
+    return ChannelSubset
 
 
 def _is_geometric_transform(transform: alb.BasicTransform) -> bool:
@@ -234,8 +299,8 @@ def _is_geometric_transform(transform: alb.BasicTransform) -> bool:
 def _build_albu_transform(name: str, params: dict[str, Any]) -> alb.BasicTransform:
     """Build a single Albumentations transform from its name and parameter dict.
 
-    Handles container transforms (``OneOf``, ``SomeOf``, ``Sequential``) by recursively building the nested
-    ``transforms`` list.  Leaf transforms are instantiated directly from the ``albumentations`` namespace.
+    Handles container transforms (``OneOf``, ``SomeOf``, ``Sequential``, ``ChannelSubset``) by recursively building the
+    nested ``transforms`` list.  Leaf transforms are instantiated directly from the ``albumentations`` namespace.
 
     For ``OneOf`` and ``Sequential``, the container-level ``p`` is respected when
     explicitly provided. When omitted, RF-DETR defaults it to ``1.0`` to preserve
@@ -273,7 +338,7 @@ def _build_albu_transform(name: str, params: dict[str, Any]) -> alb.BasicTransfo
             "Install with: pip install 'rfdetr[augment]'"
         )
 
-    if name in ALBUMENTATIONS_CONTAINERS:
+    if name in CONTAINER_TRANSFORMS:
         raw_nested = params.get("transforms", [])
         if not isinstance(raw_nested, list):
             raise ValueError(f"'{name}.transforms' must be a list, got {type(raw_nested).__name__}")
@@ -300,7 +365,7 @@ def _build_albu_transform(name: str, params: dict[str, Any]) -> alb.BasicTransfo
         else:
             other_params = {k: v for k, v in params.items() if k != "transforms"}
 
-        container_cls = getattr(alb, name, None)
+        container_cls = _channel_subset_cls() if name in CUSTOM_CONTAINERS else getattr(alb, name, None)
         if container_cls is None:
             raise ValueError(f"Unknown Albumentations container: {name!r}")
         return container_cls(transforms=nested_transforms, **other_params)
@@ -1320,7 +1385,7 @@ class AlbumentationsWrapper:
             aug_name, params = next(iter(entry.items()))
 
             # Shorthand: container value is a list -> treat as {"transforms": [...]}
-            if isinstance(params, list) and aug_name in ALBUMENTATIONS_CONTAINERS:
+            if isinstance(params, list) and aug_name in CONTAINER_TRANSFORMS:
                 params = {"transforms": params}
 
             if not isinstance(params, dict):
