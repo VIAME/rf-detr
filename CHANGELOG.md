@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `RFDETR_BOX_ONLY_MASK=ellipse` gives an annotation without a segmentation the ellipse inscribed in its box as its mask. (VIAME fork)
+
 -
 
 ### Changed

@@ -20,7 +20,9 @@ Mostly copy-paste from https://github.com/pytorch/vision/blob/13b35ff/references
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import math
+import os
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, cast
 
@@ -464,6 +466,30 @@ def _is_rle(segmentation: Any) -> bool:
     return isinstance(segmentation, dict) and "counts" in segmentation and "size" in segmentation
 
 
+def _box_to_ellipse_polygon(bbox: Sequence[float], num_points: int = 32) -> list[list[float]]:
+    """Approximate the ellipse inscribed in a COCO ``[x, y, w, h]`` box as a polygon.
+
+    Args:
+        bbox: COCO-format bounding box ``[x, y, w, h]``.
+        num_points: Number of vertices used to approximate the ellipse.
+
+    Returns:
+        A single-polygon COCO segmentation (``[[x1, y1, x2, y2, ...]]``).
+
+    Examples:
+        >>> _box_to_ellipse_polygon([0, 0, 4, 2], num_points=4)[0][:4]
+        [4.0, 1.0, 2.0, 2.0]
+    """
+    x, y, w, h = bbox
+    cx, cy = x + w / 2.0, y + h / 2.0
+    rx, ry = w / 2.0, h / 2.0
+    polygon: list[float] = []
+    for i in range(num_points):
+        theta = 2.0 * math.pi * i / num_points
+        polygon.extend([cx + rx * math.cos(theta), cy + ry * math.sin(theta)])
+    return [polygon]
+
+
 def convert_coco_poly_to_mask(segmentations: list[Any], height: int, width: int) -> Tensor:
     """Convert COCO segmentation annotations to a binary mask tensor of shape ``[N, H, W]``.
 
@@ -863,7 +889,9 @@ class ConvertCoco:
 
     Args:
         include_masks: If ``True``, decode segmentation annotations (polygon or
-            RLE format) into binary masks and include them in the returned target dict.
+            RLE format) into binary masks and include them in the returned target dict. Annotations without a
+            segmentation get an all-zero mask, or the ellipse inscribed in their bounding box when the environment
+            variable ``RFDETR_BOX_ONLY_MASK`` is ``ellipse``.
         cat2label: Optional mapping from COCO ``category_id`` values to contiguous
             0-based label indices.  When ``None`` (default) the raw ``category_id`` values are used as labels directly,
             which is correct for datasets whose IDs are already 0-indexed.  Pass a non-``None`` mapping for sparse
@@ -970,11 +998,18 @@ class ConvertCoco:
 
         # add segmentation masks if requested, otherwise ensure consistent key when include_masks=True
         if self.include_masks:
-            # Build one mask per annotation unconditionally, not gated on whether any annotation
-            # in the image has a segmentation key: convert_coco_poly_to_mask already falls back to
-            # a zero mask per box-only annotation, so gating the whole build on any(...) is what
-            # left an all-box-only image with (0, H, W) masks against K>0 kept boxes.
-            segmentations = [obj.get("segmentation", []) for obj in anno]
+            # Build one mask per annotation unconditionally so mask and box counts always agree. An annotation
+            # without a segmentation gets an all-zero mask, or with RFDETR_BOX_ONLY_MASK=ellipse the ellipse
+            # inscribed in its box, for training masks on data that is only partly segmented.
+            ellipse_fallback = os.environ.get("RFDETR_BOX_ONLY_MASK", "").strip().lower() == "ellipse"
+            segmentations = []
+            for obj in anno:
+                segmentation = obj.get("segmentation")
+                if ellipse_fallback and (
+                    segmentation is None or (not isinstance(segmentation, dict) and len(segmentation) == 0)
+                ):
+                    segmentation = _box_to_ellipse_polygon(obj["bbox"])
+                segmentations.append(segmentation)
             masks = convert_coco_poly_to_mask(segmentations, h, w)
             target["masks"] = masks[keep].bool()
             if keypoint_keep is not None:
