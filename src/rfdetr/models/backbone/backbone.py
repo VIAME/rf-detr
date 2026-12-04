@@ -25,12 +25,51 @@ from torch import Tensor, nn
 from rfdetr.models.backbone.base import BackboneBase
 from rfdetr.models.backbone.dinov2 import DinoV2
 from rfdetr.models.backbone.projector import MultiScaleProjector
+from rfdetr.models.backbone.temporal import TemporalFusion
 from rfdetr.utilities.logger import get_logger
 from rfdetr.utilities.tensors import NestedTensor
 
 logger = get_logger()
 
 __all__ = ["Backbone"]
+
+
+def _encode(backbone: Any, tensors: Tensor) -> tuple[list[Tensor], Any]:
+    """Run encoder + projector. Returns the projected maps and the reference frame's raw encoder maps.
+
+    A plain function so duck-typed backbones work. With a ``TemporalFusion`` module the frames stacked on
+    the channel axis share encoder and projector, and their projected maps are fused.
+    """
+    fusion = getattr(backbone, "temporal_fusion", None)
+    if not isinstance(fusion, TemporalFusion):
+        raw_feats = backbone.encoder(tensors)
+        return backbone.projector(raw_feats), raw_feats
+
+    frames_per_sample = fusion.num_frames
+    batch, stacked_channels, height, width = tensors.shape
+    if stacked_channels % frames_per_sample != 0:
+        raise ValueError(
+            f"Input has {stacked_channels} channels, which does not split into "
+            f"{frames_per_sample} frames. Stack the frames along the channel axis, reference first."
+        )
+    frames = tensors.reshape(batch, frames_per_sample, -1, height, width)
+
+    if backbone.temporal_context_grad or not torch.is_grad_enabled():
+        raw_all = backbone.encoder(frames.flatten(0, 1))
+        feats = [f.reshape(batch, frames_per_sample, *f.shape[1:]) for f in backbone.projector(raw_all)]
+        raw_feats = [r.reshape(batch, frames_per_sample, *r.shape[1:])[:, 0] for r in raw_all]
+    else:
+        # Context frames skip autograd: the encoder still trains through the reference
+        # frame, and activation memory stays near the single-frame cost.
+        raw_feats = backbone.encoder(frames[:, 0])
+        ref = backbone.projector(raw_feats)
+        with torch.no_grad():
+            ctx = backbone.projector(backbone.encoder(frames[:, 1:].flatten(0, 1)))
+        feats = [
+            torch.cat([r.unsqueeze(1), c.reshape(batch, frames_per_sample - 1, *c.shape[1:])], dim=1)
+            for r, c in zip(ref, ctx)
+        ]
+    return fusion(feats), raw_feats
 
 
 class Backbone(BackboneBase):
@@ -57,6 +96,8 @@ class Backbone(BackboneBase):
         num_windows: int = 4,
         positional_encoding_size: int | tuple[int, int] = 0,
         dual_projector: bool = False,
+        temporal_frames: int = 1,
+        temporal_context_grad: bool = False,
     ) -> None:
         super().__init__()
         self.encoder = self._build_encoder(
@@ -105,6 +146,13 @@ class Backbone(BackboneBase):
             if dual_projector
             else None
         )
+
+        # Video input: each sample stacks temporal_frames frames along the channel axis, reference first.
+        self.temporal_frames = int(temporal_frames)
+        self.temporal_context_grad = bool(temporal_context_grad)
+        self.temporal_fusion = None
+        if self.temporal_frames > 1:
+            self.temporal_fusion = TemporalFusion(out_channels, self.temporal_frames, len(scale_factors))
 
         self._export = False
 
@@ -239,8 +287,7 @@ class Backbone(BackboneBase):
     def forward(self, tensor_list: NestedTensor) -> tuple[list[NestedTensor], list[NestedTensor] | None]:
         """"""
         # (H, W, B, C)
-        raw_feats = self.encoder(tensor_list.tensors)
-        feats = self.projector(raw_feats)
+        feats, raw_feats = _encode(self, tensor_list.tensors)
         # x: [(B, C, H, W)]
         no_padding = tensor_list.no_padding
         out = []
@@ -257,8 +304,7 @@ class Backbone(BackboneBase):
         return out, cross_attn_out
 
     def forward_export(self, tensors: Tensor) -> tuple[list[Tensor], list[Tensor], list[Tensor] | None]:
-        raw_feats = self.encoder(tensors)
-        feats = self.projector(raw_feats)
+        feats, raw_feats = _encode(self, tensors)
         out_feats = []
         out_masks = []
         for feat in feats:

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `temporal_frames` builds a video detector: frames stacked on the channel axis share the backbone and are fused after the projector; COCO image entries take `temporal_files`. (VIAME fork)
+
 - `lr_scheduler="multistep"` drops the learning rate by 10x every `lr_drop` epochs. (VIAME fork)
 
 - Any model class trains a keypoint head when it is built with `use_grouppose_keypoints=True` and `num_keypoints_per_class=[...]`, for example `RFDETRNano(use_grouppose_keypoints=True, num_keypoints_per_class=[17])`. `model.train()` and `RFDETR.get_train_config()` now choose the train config class from the model's heads: `KeypointTrainConfig` for a keypoint head, whatever the model class declares. Such a model used to fail in `build_trainer` with `Config/model mismatch`. `RFDETRKeypointPreview`, detection models and segmentation models keep their config classes when built with their default heads; a model with both a segmentation head and a keypoint head, for example `RFDETRKeypointPreview(segmentation_head=True)`, now resolves to `SegmentationKeypointTrainConfig`, whose defaults differ, and selects its best checkpoint on mask mAP. ([#1763](https://github.com/roboflow/rf-detr/pull/1763), [#1722](https://github.com/roboflow/rf-detr/pull/1722))

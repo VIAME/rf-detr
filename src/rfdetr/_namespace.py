@@ -35,6 +35,8 @@ _MC_NAMESPACE_FIELDS = {
     "lite_refpoint_refine",
     "mask_downsample_ratio",
     "num_channels",
+    "temporal_frames",
+    "temporal_context_grad",
     "num_classes",
     "num_queries",
     "num_select",

@@ -25,11 +25,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, NamedTuple, Optional, TypeAlias, cast
 
+import numpy as np
 import torch
 import torch.utils.data
 import torchvision
 from PIL import Image
 from torch import Tensor
+from torchvision import tv_tensors
 from torchvision.transforms.v2 import ToDtype, ToImage
 
 from rfdetr.config import AugmentationBackend, MultiScale
@@ -52,7 +54,7 @@ from rfdetr.datasets.io_utils import (
     read_image_or_substitute,
 )
 from rfdetr.datasets.kornia_transforms import is_gpu_postprocess, resolve_backend_for_build
-from rfdetr.datasets.transforms import AlbumentationsWrapper, Normalize
+from rfdetr.datasets.transforms import AlbumentationsWrapper, Normalize, image_wh
 from rfdetr.utilities.logger import get_logger
 from rfdetr.utilities.shapes import as_pair
 
@@ -738,6 +740,41 @@ def crowd_regions_from_coco(coco_api: Any) -> dict[int, list[CrowdRegion]]:
     return regions
 
 
+def _frame_stack_to_image(array: np.ndarray) -> tv_tensors.Image:
+    """Wrap the HWC frame stack of a video sample as a CHW image tensor.
+
+    Examples:
+        >>> _frame_stack_to_image(np.zeros((4, 6, 9), dtype=np.uint8)).shape
+        torch.Size([9, 4, 6])
+    """
+    return tv_tensors.Image(torch.from_numpy(np.ascontiguousarray(array)).permute(2, 0, 1))
+
+
+class _FrameStackToImage:
+    """Convert the HWC frame stack of a video sample to a CHW image tensor; other images pass through.
+
+    Heads the torchvision-native pipeline, whose transforms take a PIL image or a tensor but not an array.
+    """
+
+    def __call__(self, image: Any, target: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any] | None]:
+        if isinstance(image, np.ndarray):
+            image = _frame_stack_to_image(image)
+        return image, target
+
+
+class _ToImage(ToImage):  # type: ignore[misc]
+    """``ToImage`` that also takes the HWC frame stack of a video sample.
+
+    Given a bare array, the stock transform has no image type to anchor on and converts the target's box tensor to an
+    image as well, so the array is wrapped here and the target left alone.
+    """
+
+    def forward(self, *inputs: Any) -> Any:
+        if len(inputs) == 2 and isinstance(inputs[0], np.ndarray):
+            return _frame_stack_to_image(inputs[0]), inputs[1]
+        return super().forward(*inputs)
+
+
 class CocoDetection(torchvision.datasets.CocoDetection):  # type: ignore[misc]
     """COCO detection dataset with optional sparse-to-contiguous category ID remapping.
 
@@ -760,6 +797,10 @@ class CocoDetection(torchvision.datasets.CocoDetection):  # type: ignore[misc]
     ``remap_category_ids`` should be ``True`` for Roboflow / custom datasets (via :func:`build_roboflow_from_coco`) and
     ``False`` (the default) when evaluating pretrained models that were trained with the convention that model output
     slot *k* corresponds directly to COCO category ID *k*.
+
+    An image
+    entry carrying ``temporal_files`` (extra frame paths of a video sample) is loaded as one HWC array holding
+    ``[reference, *temporal_files]`` stacked on the channel axis.
 
     Args:
         img_folder: Path to the directory containing the dataset images.
@@ -857,8 +898,21 @@ class CocoDetection(torchvision.datasets.CocoDetection):  # type: ignore[misc]
             num_keypoints_per_class=num_keypoints_per_class,
         )
 
-    def _decode_image(self, image_id: int) -> tuple[Image.Image, tuple[float, float]]:
-        """Decode one image through :func:`decode_pil_image`, drafting when ``draft_size`` is set.
+    def _decode_frame(self, file_name: str) -> tuple[Image.Image, tuple[float, float]]:
+        """Decode one image file to the model's channel count, drafting when ``draft_size`` is set.
+
+        Args:
+            file_name: Image path, absolute or relative to the dataset root.
+
+        Returns:
+            Decoded image and its horizontal/vertical decode scales.
+        """
+        return decode_pil_image(
+            Path(self.root) / file_name, self._draft_size, self._max_image_pixels, self._num_channels
+        )
+
+    def _decode_image(self, image_id: int) -> tuple[Any, tuple[float, float]]:
+        """Decode one sample's image, drafting when ``draft_size`` is set.
 
         Used instead of ``torchvision.datasets.CocoDetection._load_image``, which this class no longer calls, and
         deliberately not named the same: it returns a decode scale alongside the image.
@@ -867,12 +921,24 @@ class CocoDetection(torchvision.datasets.CocoDetection):  # type: ignore[misc]
             image_id: COCO image id.
 
         Returns:
-            Decoded image (RGB unless ``num_channels`` says otherwise) and its horizontal/vertical decode scales, both
-            ``1.0`` when the decoder did not reduce.
+            Decoded RGB/RGBA image and its horizontal/vertical decode scales, both ``1.0`` when the decoder did not
+            reduce. For a video sample (image entry with ``temporal_files``) the image is an HWC array of the
+            reference frame followed by the context frames, stacked on the channel axis.
         """
-        return decode_pil_image(
-            self._image_path(image_id), self._draft_size, self._max_image_pixels, self._num_channels
-        )
+        info = self.coco.loadImgs(image_id)[0]
+        image, scales = self._decode_frame(info["file_name"])
+        context_files = info.get("temporal_files")
+        if not context_files:
+            return image, scales
+
+        # PIL cannot hold more than 4 channels, so the stack travels through the transforms as an HWC array.
+        reference = np.asarray(image)
+        frames = [reference]
+        for context_file in context_files:
+            frame = np.asarray(self._decode_frame(context_file)[0].convert(image.mode))
+            # A context frame of another size cannot be fused; fall back to the reference.
+            frames.append(frame if frame.shape == reference.shape else reference)
+        return np.concatenate(frames, axis=2), scales
 
     def _image_path(self, image_id: int) -> Path:
         """Return the file of a COCO image id, under the dataset's image folder.
@@ -904,8 +970,10 @@ class CocoDetection(torchvision.datasets.CocoDetection):  # type: ignore[misc]
             annotations = [scale_coco_annotation(annotation, x_scale, y_scale) for annotation in annotations]
         if not self._warned_stored_frame_labels:
             path = self._image_path(image_id)
+            # A video sample is an HWC array, whose ``size`` is not (width, height).
+            size = img.size if isinstance(img, Image.Image) else (img.shape[1], img.shape[0])
             self._warned_stored_frame_labels = _warn_if_labels_follow_stored_pixels(
-                path, annotations, img.size, label=str(path), max_image_pixels=self._max_image_pixels
+                path, annotations, size, label=str(path), max_image_pixels=self._max_image_pixels
             )
         target = {"image_id": image_id, "annotations": annotations}
         img, target = self.prepare(img, target)
@@ -961,7 +1029,7 @@ class ConvertCoco:
         self.num_keypoints = max(num_keypoints_per_class, default=0) if num_keypoints_per_class is not None else 0
 
     def __call__(self, image: Image.Image, target: dict[str, Any]) -> tuple[Image.Image, dict[str, Any]]:
-        w, h = image.size
+        w, h = image_wh(image)
 
         image_id = target["image_id"]
         image_id = torch.as_tensor([image_id])
@@ -1280,7 +1348,7 @@ def _build_albumentations_pipeline(
     Returns:
         Transform pipeline.
     """
-    to_image = ToImage()
+    to_image = _ToImage()
     to_float = ToDtype(torch.float32, scale=True)
     normalize = Normalize()
 
@@ -1349,9 +1417,11 @@ def _build_torchvision_pipeline(
     Returns:
         Transform pipeline.
     """
-    to_image = ToImage()
+    to_image = _ToImage()
     to_float = ToDtype(torch.float32, scale=True)
     normalize = Normalize()
+    # A video sample arrives as an HWC frame stack; the transforms below take a PIL image or a tensor.
+    stack_to_image = _FrameStackToImage()
 
     if image_set == "train":
         import warnings
@@ -1368,12 +1438,13 @@ def _build_torchvision_pipeline(
                 stacklevel=4,
             )
         pipeline: list[Any] = [
+            stack_to_image,
             _build_train_resize_transforms(
                 scales,
                 square=square,
                 max_size=None if square else _COCO_MAX_SIZE,
                 scale_jitter=scale_jitter,
-            )
+            ),
         ]
         if aug_config is None and not gpu_postprocess:
             if keypoint_flip_pairs is not None and not keypoint_flip_pairs:
@@ -1392,8 +1463,10 @@ def _build_torchvision_pipeline(
 
     height, width = as_pair(resolution)
     if square or image_set == "val_speed":
-        return Compose([Resize((height, width)), to_image, to_float, normalize])
-    return Compose([RandomResize([min(height, width)], max_size=_COCO_MAX_SIZE), to_image, to_float, normalize])
+        return Compose([stack_to_image, Resize((height, width)), to_image, to_float, normalize])
+    return Compose(
+        [stack_to_image, RandomResize([min(height, width)], max_size=_COCO_MAX_SIZE), to_image, to_float, normalize]
+    )
 
 
 def _route_transforms(
