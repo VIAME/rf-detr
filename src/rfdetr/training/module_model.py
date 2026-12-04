@@ -325,10 +325,11 @@ def _build_managed_scheduler(
     steps_per_epoch: int,
     warmup_steps: int,
 ) -> torch.optim.lr_scheduler.LambdaLR:
-    """Build the managed ``"step"`` / ``"cosine"`` scheduler as a warmup-aware ``LambdaLR``.
+    """Build the managed ``"step"`` / ``"multistep"`` / ``"cosine"`` scheduler as a warmup-aware ``LambdaLR``.
 
     Preserves RF-DETR's built-in schedule: a linear warmup ramp over ``warmup_steps`` followed by
-    either cosine annealing down to ``min_factor`` or a 10x step decay after ``lr_drop`` epochs. The
+    either cosine annealing down to ``min_factor``, a single 10x step decay after ``lr_drop`` epochs
+    (``"step"``), or a recurring 10x decay every ``lr_drop`` epochs (``"multistep"``). The
     ``min_factor`` and ``lr_drop`` values are read from ``lr_scheduler_kwargs``, falling back to
     ``_MANAGED_SCHEDULER_DEFAULTS`` when a key is absent.
 
@@ -354,6 +355,9 @@ def _build_managed_scheduler(
         if preset == "cosine":
             progress = float(current_step - warmup_steps) / float(max(1, total_steps - warmup_steps))
             return min_factor + (1 - min_factor) * 0.5 * (1 + math.cos(math.pi * progress))
+        if preset == "multistep":
+            # Recurring step decay: drop by 10x every lr_drop epochs.
+            return float(0.1 ** (current_step // max(1, lr_drop * steps_per_epoch)))
         # Step decay: drop by 10x after lr_drop epochs.
         if current_step < lr_drop * steps_per_epoch:
             return 1.0
@@ -1811,7 +1815,8 @@ class RFDETRModelModule(LightningModule):
         interval = "step"
         monitor: str | None = None
         if _is_managed_scheduler_name(scheduler_cfg):
-            # Managed "step" / "cosine" preset — warmup + total-step sizing baked into a LambdaLR (unchanged behavior).
+            # Managed "step" / "multistep" / "cosine" preset — warmup + total-step sizing baked into a LambdaLR
+            # (unchanged behavior).
             scheduler = _build_managed_scheduler(optimizer, tc, total_steps, steps_per_epoch, warmup_steps)
         else:
             if not isinstance(scheduler_cfg, str):
