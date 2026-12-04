@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, NamedTuple, Union
 
+import os
 import torch
 import torch.nn.functional as F  # noqa: N812
 from torch import Tensor, nn
@@ -916,6 +917,20 @@ class SetCriterion(nn.Module):
                 "every matched pair, so the filler pairs would contribute real gradient. Leave "
                 "pad_targets_to unset for segmentation training."
             )
+
+        # Cap matched instances per image for the mask loss (env RFDETR_MAX_MASK_INSTANCES, 0 = off):
+        # its tensors scale with matched objects and OOM on densely annotated images.
+        max_mask_instances = int(os.environ.get("RFDETR_MAX_MASK_INSTANCES", "0"))
+        if max_mask_instances > 0:
+            capped = []
+            for src_idx, tgt_idx in indices:
+                if src_idx.numel() > max_mask_instances:
+                    keep = torch.randperm(src_idx.numel(), device=src_idx.device)[:max_mask_instances]
+                    capped.append((src_idx[keep], tgt_idx[keep]))
+                else:
+                    capped.append((src_idx, tgt_idx))
+            indices = capped
+
         idx = self._get_src_permutation_idx(indices)
         pred_masks = outputs["pred_masks"]  # [B, Q, H, W]
 
