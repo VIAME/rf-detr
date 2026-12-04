@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `temporal_frames` builds a video detector: frames stacked on the channel axis share the backbone and are fused after the projector; COCO image entries take `temporal_files`. (VIAME fork)
+
 - `ChannelSubset` applies transforms to selected channels, with `AUG_MOTION_*` presets for motion-infused inputs; `aug_config` also takes a list. (VIAME fork)
 
 - Tests that each plane of an RGBA or LA image is resized on its own. (VIAME fork)

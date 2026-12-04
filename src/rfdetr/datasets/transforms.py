@@ -48,6 +48,35 @@ from rfdetr.utilities.logger import get_logger
 logger = get_logger()
 
 
+def image_wh(image: Any) -> tuple[int, int]:
+    """Return ``(width, height)`` for a PIL image or an HWC array.
+
+    Examples:
+        >>> image_wh(np.zeros((4, 6, 9), dtype=np.uint8))
+        (6, 4)
+        >>> image_wh(Image.new("RGB", (6, 4)))
+        (6, 4)
+    """
+    if isinstance(image, np.ndarray):
+        return int(image.shape[1]), int(image.shape[0])
+    width, height = image.size
+    return int(width), int(height)
+
+
+def array_to_image(array: NDArray[Any]) -> Any:
+    """Wrap an HWC array as a PIL image, or pass it through when PIL cannot hold it (more than 4 channels).
+
+    Examples:
+        >>> array_to_image(np.zeros((4, 6, 3), dtype=np.uint8)).size
+        (6, 4)
+        >>> array_to_image(np.zeros((4, 6, 9), dtype=np.uint8)).shape
+        (4, 6, 9)
+    """
+    if array.ndim == 3 and array.shape[2] > 4:
+        return array
+    return Image.fromarray(array)
+
+
 class Normalize:
     def __init__(
         self,
@@ -670,7 +699,7 @@ class AlbumentationsWrapper:
         transform_type = "geometric" if self._is_geometric else "pixel-level"
         return f"{self.__class__.__name__}(transform={transform}, type={transform_type})"
 
-    def _image_from_output(self, image_in: NDArray[Any], augmented: dict[str, Any]) -> Image.Image:
+    def _image_from_output(self, image_in: NDArray[Any], augmented: dict[str, Any]) -> Any:
         """Convert the transformed image back to PIL, refusing a transform that changed its channel count.
 
         The loaders decode every image to the model's channel count and ``Normalize`` reuses its statistics for any
@@ -707,7 +736,8 @@ class AlbumentationsWrapper:
                 f"{channels_out} channels, but the model takes the channel count the images were loaded with. "
                 f"Remove it from aug_config or use a transform that keeps {channels_in}-channel images."
             )
-        return Image.fromarray(image_out)
+        # More than four channels (stacked video frames) have no PIL mode and stay an array.
+        return array_to_image(image_out)
 
     @staticmethod
     def _boxes_to_numpy(boxes: Tensor | NDArray[Any]) -> NDArray[Any]:
@@ -1128,7 +1158,8 @@ class AlbumentationsWrapper:
             labels: List of category labels.
 
         Returns:
-            Tuple of (transformed PIL Image, transformed target dict).
+            Tuple of (transformed PIL Image, transformed target dict). The image is an HWC array instead when it has
+            more than 4 channels (stacked video frames), which PIL cannot hold.
 
         >>> import torch
         >>> from albumentations import HorizontalFlip
@@ -1239,7 +1270,7 @@ class AlbumentationsWrapper:
         - Transforms masks when present to stay aligned with the image
 
         Args:
-            image: Input PIL Image in RGB format.
+            image: Input PIL Image, or an HWC array for images of more than 4 channels (stacked video frames).
             target: Target dictionary containing:
                 - 'labels': PyTorch tensor of shape (N,) with class labels
                 - 'boxes' (optional): PyTorch tensor of shape (N, 4) in (x1, y1, x2, y2) format
@@ -1316,7 +1347,7 @@ class AlbumentationsWrapper:
         # Ensure 'size' (if present) matches the transformed image size (h, w)
         if "size" in target_out:
             # PIL.Image.size is (width, height); many detectors expect (height, width)
-            width, height = image_out.size
+            width, height = image_wh(image_out)
             target_out["size"] = torch.as_tensor([height, width], dtype=torch.int64)
         return image_out, target_out
 
