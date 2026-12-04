@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Tests of non-square pipelines, stacked-frame prediction and the multistep schedule together. (VIAME fork)
+
 - `temporal_frames` builds a video detector: frames stacked on the channel axis share the backbone and are fused after the projector; COCO image entries take `temporal_files`. (VIAME fork)
 
 - `lr_scheduler="multistep"` drops the learning rate by 10x every `lr_drop` epochs. (VIAME fork)
