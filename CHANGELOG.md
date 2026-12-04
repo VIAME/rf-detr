@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `supervision` is an optional `cv-deps` dependency, so installing the package does not pull `opencv-python-headless`. (VIAME fork)
+
 -
 
 ### Changed

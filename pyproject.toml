@@ -42,6 +42,8 @@ keywords = [
     "real-time", "transformer", "pytorch", "fine-tuning", "ONNX", "TensorRT", "OpenVINO", "CoreML", "TFLite"
 ]
 
+# Note: supervision moved to the optional cv-deps group to avoid pulling
+# opencv-python-headless from PyPI (OpenCV is built from source in fletch).
 dependencies = [
     "requests",                        # weight download from remote URLs
     "numpy",                           # array conversion throughout inference, evaluation, export, and visualization
@@ -49,12 +51,14 @@ dependencies = [
     "torchvision>=0.17.0",             # image transforms and ops (aligned with torch>=2.2.0)
     "tqdm",                            # progress bars during weight download
     "pydantic>=2.0,<3",               # ModelConfig / TrainConfig validation
-    "supervision>=0.29.0",       # inference output (Detections, Masks)
     "pillow>=11.0",                    # image decoding; 11.0 gives a tagged TIFF its upright size on open
     "pyDeprecate>=0.9,<0.10",             # deprecation warnings for legacy APIs; >=0.6 for deprecated_class
 ]
 
 [project.optional-dependencies]
+cv-deps = [
+    "supervision>=0.29.0",             # inference output (Detections, Masks); pulls opencv-python-headless
+]
 stream = [
     "opencv-python-headless>=4.8.1.78",  # Same cv2 distribution albumentations ([augment]) requires; two would both own cv2
     "mss>=9",                         # Desktop capture
