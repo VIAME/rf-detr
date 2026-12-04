@@ -738,7 +738,8 @@ def resolve_auto_batch_config(
         max_targets_per_image=max_targets_per_image,
         safety_margin=safety_margin,
         max_micro_batch=max_micro_batch,
-        num_channels=getattr(model_config, "num_channels", 3),
+        # Video models stack temporal_frames frames on the channel axis.
+        num_channels=getattr(model_config, "num_channels", 3) * (getattr(model_config, "temporal_frames", 1) or 1),
         autocast_dtype=probe_autocast_dtype,
         optimizer_kwargs=shadow_optimizer_kwargs,
         optimizer_fused=use_fused_optimizer,

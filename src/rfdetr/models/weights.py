@@ -282,6 +282,10 @@ def _warn_on_partial_load(incompatible: Any, pretrain_weights_path: str) -> None
                 key,
             )
             continue
+        if key.startswith("temporal_fusion.") or ".temporal_fusion." in key:
+            # Zero-initialised residual block: a single-frame checkpoint keeps its outputs in a video model.
+            logger.debug("Checkpoint %r has no %r — keeping its identity initialisation.", pretrain_weights_path, key)
+            continue
         missing.append(key)
     unexpected = _filter_intentional_keys(unexpected_keys)
     if not missing and not unexpected:

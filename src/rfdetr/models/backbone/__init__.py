@@ -125,6 +125,8 @@ def build_backbone(
     num_windows: int,
     positional_encoding_size: int | tuple[int, int],
     dual_projector: bool = False,
+    temporal_frames: int = 1,
+    temporal_context_grad: bool = False,
 ) -> Joiner:
     """
     Useful args:
@@ -157,6 +159,8 @@ def build_backbone(
         num_windows=num_windows,
         positional_encoding_size=positional_encoding_size,
         dual_projector=dual_projector,
+        temporal_frames=temporal_frames,
+        temporal_context_grad=temporal_context_grad,
     )
 
     model = Joiner(backbone, position_embedding_module)

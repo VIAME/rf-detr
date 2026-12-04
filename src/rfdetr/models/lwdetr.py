@@ -971,6 +971,8 @@ def build_model(args: "BuilderArgs") -> LWDETR | tuple[Any, None, None]:
         patch_size=args.patch_size,
         num_windows=args.num_windows,
         positional_encoding_size=args.positional_encoding_size,
+        temporal_frames=getattr(args, "temporal_frames", 1),
+        temporal_context_grad=getattr(args, "temporal_context_grad", False),
         dual_projector=args.dual_projector,
     )
     if args.encoder_only:

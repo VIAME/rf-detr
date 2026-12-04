@@ -314,6 +314,24 @@ def _default_compile_backend(device: torch.device) -> Literal["torchscript", "cu
     return "torchscript"
 
 
+class _StackedFramesConfig:
+    """Present a video model's config with the channel count of its stacked-frame input tensor.
+
+    Args:
+        config: The model configuration; every other attribute is read through to it.
+        num_channels: Channels of one input tensor (per-frame channels times ``temporal_frames``).
+    """
+
+    def __init__(self, config: Any, num_channels: int) -> None:
+        self._config = config
+        self.num_channels = num_channels
+
+    def __getattr__(self, name: str) -> Any:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._config, name)
+
+
 def _trace_for_prediction(module: torch.nn.Module, example_input: torch.Tensor) -> torch.jit.ScriptModule:
     """Trace a prediction model without changing the caller's deterministic settings.
 
@@ -784,6 +802,18 @@ class RFDETR:
     #: Per-instance memo for :meth:`_memoized_coco_categories`, created on first use like ``_keypoint_schema_cache``.
     _coco_categories_cache: dict[str, list[dict[str, Any]]]
 
+    def _input_channels(self) -> int:
+        """Channels of one input tensor: per-frame channels times frames per sample."""
+        return int(self.model_config.num_channels) * int(getattr(self.model_config, "temporal_frames", 1) or 1)
+
+    def _prediction_config(self) -> Any:
+        """Return the config the prediction core validates inputs against."""
+        input_channels = self._input_channels()
+        if input_channels == self.model_config.num_channels:
+            return self.model_config
+        # A video model's input tensor carries every stacked frame's channels.
+        return _StackedFramesConfig(self.model_config, input_channels)
+
     def __init__(self, *, trust_checkpoint: bool = False, **kwargs: Any) -> None:
         """Initialize with ModelConfig fields as keyword arguments.
 
@@ -814,9 +844,12 @@ class RFDETR:
         self.stds = list(self.stds)
 
         # repeat means and stds for non-rgb images, the rule training normalization applies too
-        if self.model_config.num_channels != 3:
-            self.means = list(cycle_channel_stats(self.means, self.model_config.num_channels))
-            self.stds = list(cycle_channel_stats(self.stds, self.model_config.num_channels))
+        input_channels = self._input_channels()
+        if input_channels != 3:
+            # Cycle per frame first: stacked video frames repeat the per-frame statistics.
+            per_frame = self.model_config.num_channels
+            self.means = list(cycle_channel_stats(cycle_channel_stats(self.means, per_frame), input_channels))
+            self.stds = list(cycle_channel_stats(cycle_channel_stats(self.stds, per_frame), input_channels))
 
         self.model.inference_model = None
         self._is_optimized_for_inference = False
@@ -1957,7 +1990,7 @@ class RFDETR:
             if compile:
                 dummy_input = torch.randn(
                     batch_size,
-                    snapshot.model_config.num_channels,
+                    snapshot._input_channels(),
                     *as_pair(snapshot.model.resolution),
                     device=device,
                     dtype=dtype,
@@ -1967,7 +2000,10 @@ class RFDETR:
                         # The owned prediction snapshot never runs backward. Its native upsample avoids the
                         # deterministic-backward decomposition that TorchScript cannot trace on accelerators.
                         inference_model.segmentation_head._native_prediction_upsample = True
-                    inference_model = _trace_for_prediction(inference_model, dummy_input)
+                    # A video backbone branches on grad mode; trace the no-grad path that predict() runs.
+                    video_model = snapshot._input_channels() != snapshot.model_config.num_channels
+                    with torch.no_grad() if video_model else contextlib.nullcontext():
+                        inference_model = _trace_for_prediction(inference_model, dummy_input)
                     if compile_backend == "cudagraph":
                         # The existing CUDA parity/latency measurements use a frozen trace; retain that capture path.
                         inference_model = torch.jit.freeze(inference_model)
@@ -3200,7 +3236,7 @@ class RFDETR:
             "backend": "pytorch",
             "device": str(self.model.device),
             "task": _task_of(config),
-            "input_shape": (batch_size, config.num_channels, *spatial_size),
+            "input_shape": (batch_size, self._input_channels(), *spatial_size),
             "default_shape": as_pair(self.model.resolution),
             "batch_size": batch_size,
             "max_batch_size": None,
@@ -3216,7 +3252,7 @@ class RFDETR:
                 "class_ids are treated as 0-indexed (may be wrong for pretrained COCO checkpoints)"
             )
         return PredictionContext(
-            config=self.model_config,
+            config=self._prediction_config(),
             device=self.model.device,
             default_shape=as_pair(self.model.resolution),
             means=self.means,
