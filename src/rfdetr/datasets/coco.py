@@ -1086,6 +1086,31 @@ def _build_train_resize_config(
     return [{"OneOf": {"transforms": [option_a, option_b]}}]
 
 
+def _build_resize(config: list[dict[str, Any]], image_set: str) -> list[AlbumentationsWrapper]:
+    """Build the Albumentations resize stage, refusing to return an empty pipeline.
+
+    Dropping the resize leaves images at their native size while boxes are normalised against that size, so the model
+    trains on a geometry inference never reproduces.
+
+    Args:
+        config: Albumentations config of the resize stage.
+        image_set: Dataset split name, for the error message.
+
+    Returns:
+        The resize wrappers, never empty.
+
+    Raises:
+        RuntimeError: If a transform fails to build or the stage builds zero transforms.
+    """
+    wrappers = AlbumentationsWrapper.from_config(config, strict=True)
+    if not wrappers:
+        raise RuntimeError(
+            f"Resize stage for image_set={image_set!r} built zero transforms from {config!r}. Training without it "
+            "would feed the model images at their native size instead of the configured resolution."
+        )
+    return wrappers
+
+
 def _build_train_resize_transforms(
     scales: List[int],
     *,
@@ -1172,13 +1197,14 @@ def _build_albumentations_pipeline(
     normalize = Normalize()
 
     if image_set == "train":
-        resize_wrappers = AlbumentationsWrapper.from_config(
+        resize_wrappers = _build_resize(
             _build_train_resize_config(
                 scales,
                 square=square,
                 max_size=None if square else _COCO_MAX_SIZE,
                 scale_jitter=scale_jitter,
-            )
+            ),
+            image_set,
         )
         pipeline: list[Any] = [*resize_wrappers]
         if not gpu_postprocess:
@@ -1196,13 +1222,14 @@ def _build_albumentations_pipeline(
         resize_wrappers = AlbumentationsWrapper.from_config([{"Resize": {"height": resolution, "width": resolution}}])
         return Compose([*resize_wrappers, to_image, to_float, normalize])
 
-    resize_wrappers = AlbumentationsWrapper.from_config(
+    resize_wrappers = _build_resize(
         [
             {"SmallestMaxSize": {"max_size": resolution}},
             # CappedLongestMaxSize only shrinks (never upscales) -- see the matching comment in
             # _build_train_resize_config's option_a.
             {"CappedLongestMaxSize": {"max_size": _COCO_MAX_SIZE}},
-        ]
+        ],
+        image_set,
     )
     return Compose([*resize_wrappers, to_image, to_float, normalize])
 

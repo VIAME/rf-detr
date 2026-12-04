@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The Albumentations resize stage raises when it builds no transforms instead of training at native image size. (VIAME fork)
+
 -
 
 ### Changed
