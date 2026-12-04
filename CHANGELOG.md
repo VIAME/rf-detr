@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Tests that each plane of an RGBA or LA image is resized on its own. (VIAME fork)
+
 - Tests that the sanity-check validation pass saves no checkpoint and leaves the best EMA metric alone. (VIAME fork)
 
 - The Albumentations resize stage raises when it builds no transforms instead of training at native image size. (VIAME fork)
