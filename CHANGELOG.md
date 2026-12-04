@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `supervision` is an optional `cv-deps` dependency, so installing the package does not pull `opencv-python-headless`. (VIAME fork)
+
 - Any model class trains a keypoint head when it is built with `use_grouppose_keypoints=True` and `num_keypoints_per_class=[...]`, for example `RFDETRNano(use_grouppose_keypoints=True, num_keypoints_per_class=[17])`. `model.train()` and `RFDETR.get_train_config()` now choose the train config class from the model's heads: `KeypointTrainConfig` for a keypoint head, whatever the model class declares. Such a model used to fail in `build_trainer` with `Config/model mismatch`. `RFDETRKeypointPreview`, detection models and segmentation models keep their config classes when built with their default heads; a model with both a segmentation head and a keypoint head, for example `RFDETRKeypointPreview(segmentation_head=True)`, now resolves to `SegmentationKeypointTrainConfig`, whose defaults differ, and selects its best checkpoint on mask mAP. ([#1763](https://github.com/roboflow/rf-detr/pull/1763), [#1722](https://github.com/roboflow/rf-detr/pull/1722))
 
 - A segmentation model built with a keypoint head, for example `RFDETRSegNano(use_grouppose_keypoints=True, num_keypoints_per_class=[17])`, trains and predicts boxes, instance masks and keypoints together. ([#1763](https://github.com/roboflow/rf-detr/pull/1763), [#1722](https://github.com/roboflow/rf-detr/pull/1722))
