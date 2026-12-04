@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Tests that each plane of an RGBA or LA image is resized on its own. (VIAME fork)
+
 -
 
 ### Changed
