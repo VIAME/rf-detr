@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- The Albumentations resize stage raises when it builds no transforms instead of training at native image size. (VIAME fork)
+
 - `RFDETR_BOX_ONLY_MASK=ellipse` gives an annotation without a segmentation the ellipse inscribed in its box as its mask. (VIAME fork)
 
 - A checkpoint without `num_queries` / `group_detr` whose query rows divide by the model's `group_detr` is sliced per group. (VIAME fork)
