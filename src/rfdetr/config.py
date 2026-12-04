@@ -522,7 +522,7 @@ def _desugar_optimizer_callable(
     return f"{module}.{qualname}", extracted_kwargs, None
 
 
-_MANAGED_SCHEDULER_PRESETS = {"step", "cosine"}
+_MANAGED_SCHEDULER_PRESETS = {"step", "cosine", "multistep"}
 #: Default values used when managed step/cosine scheduler kwargs are omitted.
 _MANAGED_SCHEDULER_DEFAULTS: dict[str, int | float] = {"lr_drop": 100, "min_factor": 0.0}
 #: Keyword arguments consumed by the managed step/cosine scheduler presets.
