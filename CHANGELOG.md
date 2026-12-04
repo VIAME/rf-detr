@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- Tests that the sanity-check validation pass saves no checkpoint and leaves the best EMA metric alone. (VIAME fork)
+
 - The Albumentations resize stage raises when it builds no transforms instead of training at native image size. (VIAME fork)
 
 - `RFDETR_BOX_ONLY_MASK=ellipse` gives an annotation without a segmentation the ellipse inscribed in its box as its mask. (VIAME fork)
