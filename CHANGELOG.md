@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- `TrainConfig.ddp_timeout_seconds` sets the DDP process-group timeout, and `train_log_sync_dist` defaults to `True`. (VIAME fork)
+
 -
 
 ### Changed

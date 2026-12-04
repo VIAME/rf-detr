@@ -1544,6 +1544,12 @@ class TrainConfig(BaseConfig):
     # num_nodes maps to PTL Trainer(num_nodes=...) for multi-machine training.
     # Single-machine DDP users should leave this at 1 (the default).
     num_nodes: int = 1
+    # Process-group timeout for DDP strategies. None keeps PTL's default (30 min),
+    # after which the NCCL watchdog aborts every rank with SIGABRT if one rank has
+    # not reached the collective. Raise it when a rank can legitimately stall
+    # longer than that (slow checkpoint writes to network storage, a long
+    # single-rank eval), so a slow-but-alive run is not killed mid-training.
+    ddp_timeout_seconds: Optional[int] = Field(default=None, ge=1)
     # Deprecated: no runtime consumer since the PTL migration — eval precision follows amp_dtype
     # (see _warn_deprecated_fp16_eval). Removal in v1.14.
     fp16_eval: bool = False
@@ -1555,7 +1561,7 @@ class TrainConfig(BaseConfig):
     optimizer_kwargs: dict[str, Any] = Field(default_factory=dict)
     dont_save_weights: bool = False
     # PTL runtime/perf tuning knobs.
-    train_log_sync_dist: bool = False
+    train_log_sync_dist: bool = True
     # Component-level train/ metrics honor train_log_on_step for on_step visibility only when
     # compact_train_metrics=False; when True, components are aggregated and logged on_epoch-only regardless.
     train_log_on_step: bool = False
