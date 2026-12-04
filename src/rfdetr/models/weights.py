@@ -760,6 +760,25 @@ def load_pretrain_weights(
             raise ValueError("Checkpoint query layout does not match the query tensor shapes.")
 
     target_query_rows = mc.num_queries * mc.group_detr
+    # When BOTH are absent and the query tensors must be truncated, assume the checkpoint shares the model's
+    # group count and infer its num_queries from the tensor rows. Several published checkpoints carry no args
+    # (rf-detr-seg-large.pt: 3900 = 300 x 13 rows, loaded into a 200-query config), and a flat slice would
+    # scramble every group but the first. Row counts not divisible by group_detr fall through to the flat slice.
+    if ckpt_num_queries is None and ckpt_group_detr is None and mc.group_detr > 1:
+        _first_query_key = next((k for k in checkpoint["model"] if _is_query_param(k)), None)
+        if _first_query_key is not None:
+            _n = checkpoint["model"][_first_query_key].shape[0]
+            if _n > target_query_rows and _n % mc.group_detr == 0:
+                ckpt_group_detr = mc.group_detr
+                ckpt_num_queries = _n // mc.group_detr
+                logger.warning(
+                    "load_pretrain_weights: checkpoint has no args.num_queries / args.group_detr; "
+                    "assuming the model's group_detr=%d and inferring ckpt_num_queries=%d from "
+                    "tensor rows %d so query groups stay aligned.",
+                    mc.group_detr,
+                    ckpt_num_queries,
+                    _n,
+                )
     default_queries = type(mc).model_fields["num_queries"].default
     default_groups = type(mc).model_fields["group_detr"].default
     if (ckpt_num_queries is None or ckpt_group_detr is None) and query_rows:

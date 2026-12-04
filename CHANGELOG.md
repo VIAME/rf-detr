@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- A checkpoint without `num_queries` / `group_detr` whose query rows divide by the model's `group_detr` is sliced per group. (VIAME fork)
+
 - `RFDETR_MAX_MASK_INSTANCES` caps the matched instances per image in the mask loss; off by default. (VIAME fork)
 
 - `lr_scheduler="multistep"` drops the learning rate by 10x every `lr_drop` epochs. (VIAME fork)
