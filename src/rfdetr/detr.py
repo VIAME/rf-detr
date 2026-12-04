@@ -3181,7 +3181,9 @@ class RFDETR:
         :class:`~rfdetr.config.KeypointTrainConfig`, or :class:`~rfdetr.config.SegmentationKeypointTrainConfig` when
         it also has a segmentation head, whatever its variant class declares.
         """
-        return _resolve_train_config_class(self._train_config_class, self.model_config)(**kwargs)
+        # Test shims may omit model_config; the variant's declared class then applies unchanged.
+        model_config = getattr(self, "model_config", None)
+        return _resolve_train_config_class(self._train_config_class, model_config)(**kwargs)
 
     def get_model(self, config: ModelConfig, *, trust_checkpoint: bool = False) -> ModelContext:
         """Retrieve a model context from the provided architecture configuration.
