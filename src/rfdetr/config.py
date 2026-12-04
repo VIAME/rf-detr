@@ -747,6 +747,8 @@ class ModelConfig(BaseConfig):
     dual_projector: bool = False
     dual_projector_kp_only: bool = False
     num_keypoints_per_class: list[int] = Field(default_factory=list)
+    # Keypoint count of the pre-1.12 VIAME keypoint head; 0 = none. Only for loading old checkpoints (inference).
+    legacy_num_keypoints: int = Field(default=0, ge=0)
     num_decoder_registers: int = 0
     mask_downsample_ratio: int = 4
     backbone_lora: bool = False
