@@ -1367,6 +1367,8 @@ class TestLoadPretrainWeightsPerGroupQuerySlice(_PatchWeightsIO):
                 [0, 1, 2, 3, 100, 101, 102, 103],
                 id="group_detr_decrease_drops_tail_groups",
             ),
+            # No layout info but rows (12) divisible by the model's group_detr → groups inferred, per-group slice.
+            pytest.param((2, 3), (4, 3), {}, [0, 1, 100, 101, 200, 201], id="argless_divisible_rows_infers_groups"),
         ],
     )
     def test_query_embeddings_follow_target_layout(
@@ -1411,10 +1413,19 @@ class TestLoadPretrainWeightsPerGroupQuerySlice(_PatchWeightsIO):
         with pytest.raises(ValueError, match=r"num_queries.*pretrain_weights=None"):
             load_pretrain_weights(_fake_nn_model(), mc)
 
+    def test_argless_checkpoint_infers_groups(self, monkeypatch, captured) -> None:
+        """An args-less checkpoint whose rows divide by the model's group_detr is sliced per group, with a warning."""
+        mc = _query_config(2, 3)
+        _serve_checkpoint(monkeypatch, _query_checkpoint(4, 3, args={}))
+
+        load_pretrain_weights(_fake_nn_model(), mc)
+
+        assert any("assuming the model's group_detr" in msg for msg in captured), captured
+
     @pytest.mark.parametrize(
         ("config_shape", "checkpoint_shape"),
         [
-            pytest.param((2, 3), (4, 3), id="shorter_query_count"),
+            # (2, 3) from (4, 3) is not here: VIAME infers the groups when the rows divide by group_detr.
             pytest.param((4, 1), (8, 1), id="single_target_group"),
             pytest.param((100, 3), (150, 2), id="same_total_different_layout"),
         ],
