@@ -49,6 +49,7 @@ from rfdetr.datasets.webdataset.index import WebDatasetSplitUnavailableError, in
 from rfdetr.datasets.yolo import _extract_yolo_class_names, find_yolo_data_file, is_valid_yolo_dataset
 from rfdetr.inference import ModelContext, RFDETRInference, _build_model_context
 from rfdetr.models.backbone.dinov2_with_windowed_attn import _fold_layer_scales
+from rfdetr.models.heads.legacy_keypoint import legacy_num_keypoints_from_state_dict
 from rfdetr.models.ops.modules.ms_deform_attn import MSDeformAttn
 from rfdetr.models.postprocess import PostProcess
 
@@ -1262,6 +1263,12 @@ class RFDETR:
                         )
                     constructor_kwargs["num_keypoints_per_class"] = _inferred_kp
                     checkpoint_config_keys.add("num_keypoints_per_class")
+            # Pre-1.12 VIAME keypoint head: rebuild it when the checkpoint carries its weights.
+            if "legacy_num_keypoints" not in kwargs and (not _mc_fields or "legacy_num_keypoints" in _mc_fields):
+                _legacy_kp = legacy_num_keypoints_from_state_dict(_ckpt_weights)
+                if _legacy_kp:
+                    constructor_kwargs["legacy_num_keypoints"] = _legacy_kp
+                    checkpoint_config_keys.add("legacy_num_keypoints")
             # num_classes — inferred from class_embed.weight shape.
             # The head shape is ground truth for what num_classes the checkpoint uses.
             if "num_classes" not in kwargs:
@@ -3295,7 +3302,11 @@ class RFDETR:
                 return_predictions["pred_keypoints"] = predictions[3]
             elif len(predictions) == 3:
                 # Distinguish optional keypoint vs mask tuple output for legacy compiled/export shims.
-                if getattr(getattr(self.model, "args", None), "use_grouppose_keypoints", False):
+                _args = getattr(self.model, "args", None)
+                # The legacy VIAME keypoint head also emits keypoints third when there is no mask head.
+                if getattr(_args, "use_grouppose_keypoints", False) or (
+                    getattr(_args, "legacy_num_keypoints", 0) and not getattr(_args, "segmentation_head", False)
+                ):
                     return_predictions["pred_keypoints"] = predictions[2]
                 else:
                     return_predictions["pred_masks"] = predictions[2]

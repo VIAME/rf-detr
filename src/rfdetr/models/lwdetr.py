@@ -44,6 +44,7 @@ from rfdetr.models.criterion import (  # noqa: F401 — backward compat
     sigmoid_focal_loss,
     sigmoid_varifocal_loss,
 )
+from rfdetr.models.heads.legacy_keypoint import LegacyKeypointHead
 from rfdetr.models.heads.segmentation import SegmentationHead
 from rfdetr.models.matcher import build_matcher
 from rfdetr.models.math import MLP
@@ -178,6 +179,7 @@ class LWDETR(nn.Module):
         use_grouppose_keypoints: bool = False,
         num_keypoints_per_class: list[int] | None = None,
         grouppose_keypoint_dim_downscale: int = 1,
+        legacy_keypoint_head: LegacyKeypointHead | None = None,
     ) -> None:
         """Initializes the model.
 
@@ -214,6 +216,8 @@ class LWDETR(nn.Module):
         self.class_embed = nn.Linear(hidden_dim, num_classes)
         self.bbox_embed = MLP(hidden_dim, hidden_dim, 4, 3)
         self.segmentation_head = segmentation_head
+        # Pre-1.12 VIAME keypoint head; only built for checkpoints that carry its weights (inference only).
+        self.keypoint_head = legacy_keypoint_head
         query_dim = 4
         self.refpoint_embed = nn.Embedding(num_queries * group_detr, query_dim)
         self.query_feat = nn.Embedding(num_queries * group_detr, hidden_dim)
@@ -584,6 +588,11 @@ class LWDETR(nn.Module):
         Returns:
             The prediction dict described above.
         """
+        if self.training and self.keypoint_head is not None:
+            raise RuntimeError(
+                "The legacy keypoint head is inference only: it has no loss in this release. "
+                "Train keypoints with use_grouppose_keypoints=True instead."
+            )
         if isinstance(samples, (list, Tensor)):
             samples = nested_tensor_from_tensor_list(samples)
         features, poss, cross_attn_features = self.backbone(samples)
@@ -677,6 +686,8 @@ class LWDETR(nn.Module):
                     )
                 outputs_keypoints = torch.stack(layer_outputs_keypoints, dim=0)
                 outputs_class = outputs_class + self._aggregate_keypoint_class_logits(outputs_keypoints)
+            elif self.keypoint_head is not None:
+                outputs_keypoints = self.keypoint_head(hs, ref_unsigmoid, self.bbox_reparam)
 
             if self.segmentation_head is not None:
                 image_size = cast(tuple[int, int], samples.tensors.shape[-2:])
@@ -817,6 +828,10 @@ class LWDETR(nn.Module):
                     outputs_keypoints.shape[1],
                 )
                 outputs_class = outputs_class + self._aggregate_keypoint_class_logits(outputs_keypoints)
+            elif self.keypoint_head is not None:
+                outputs_keypoints = self.keypoint_head(hs, ref_unsigmoid, self.bbox_reparam)
+                if outputs_keypoints.dim() == 5:
+                    outputs_keypoints = outputs_keypoints[-1]
             if self.segmentation_head is not None:
                 outputs_masks = self.segmentation_head(
                     srcs[0],
@@ -994,6 +1009,7 @@ def build_model(args: "BuilderArgs") -> LWDETR | tuple[Any, None, None]:
         else None
     )
 
+    legacy_num_keypoints = getattr(args, "legacy_num_keypoints", 0)
     model = LWDETR(
         backbone,
         transformer,
@@ -1009,6 +1025,9 @@ def build_model(args: "BuilderArgs") -> LWDETR | tuple[Any, None, None]:
         use_grouppose_keypoints=getattr(args, "use_grouppose_keypoints", False),
         num_keypoints_per_class=getattr(args, "num_keypoints_per_class", []),
         grouppose_keypoint_dim_downscale=getattr(args, "grouppose_keypoint_dim_downscale", 1),
+        legacy_keypoint_head=(
+            LegacyKeypointHead(args.hidden_dim, legacy_num_keypoints) if legacy_num_keypoints else None
+        ),
     )
     return model
 
