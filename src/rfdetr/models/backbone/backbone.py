@@ -34,6 +34,47 @@ logger = get_logger()
 __all__ = ["Backbone"]
 
 
+def _frame_keys(frames: Tensor) -> list[tuple[float, ...]]:
+    """Fingerprint each frame of an ``(N, C, H, W)`` batch by its shape and four weighted sums."""
+    x = frames.double()
+    cols = torch.linspace(1.0, 2.0, x.shape[-1], dtype=x.dtype, device=x.device)
+    rows = torch.linspace(1.0, 2.0, x.shape[-2], dtype=x.dtype, device=x.device)[:, None]
+    chans = torch.linspace(1.0, 2.0, x.shape[-3], dtype=x.dtype, device=x.device)[:, None, None]
+    dims = (1, 2, 3)
+    stats = torch.stack([x.sum(dims), (x * cols * chans).sum(dims), (x * rows).sum(dims), (x * x).sum(dims)], dim=1)
+    return [(*frames.shape[1:], *row) for row in stats.tolist()]
+
+
+def _project_cached(backbone: Any, frames: Tensor) -> list[Tensor]:
+    """Project a ``(B, T, C, H, W)`` batch of frames, reusing the maps of frames seen in recent calls.
+
+    A video stream presents each frame once as the reference and again as context, so only frames not in the
+    cache go through the encoder and projector. Entries leave oldest first.
+    """
+    batch, frames_per_sample = frames.shape[:2]
+    flat = frames.flatten(0, 1)
+    keys = _frame_keys(flat)
+    cache = backbone._temporal_cache
+    fresh: dict[tuple[float, ...], int] = {}
+    for index, key in enumerate(keys):
+        if key not in cache:
+            fresh.setdefault(key, index)
+    if fresh:
+        projected = backbone.projector(backbone.encoder(flat[list(fresh.values())]))
+        for position, key in enumerate(fresh):
+            cache[key] = [level[position] for level in projected]
+    backbone.temporal_cache_misses += len(fresh)
+    backbone.temporal_cache_hits += len(keys) - len(fresh)
+
+    feats = [
+        torch.stack([cache[key][level] for key in keys]).reshape(batch, frames_per_sample, *cache[keys[0]][level].shape)
+        for level in range(len(cache[keys[0]]))
+    ]
+    while len(cache) > backbone.temporal_cache_frames:
+        cache.pop(next(iter(cache)))
+    return feats
+
+
 def _encode(backbone: Any, tensors: Tensor) -> tuple[list[Tensor], Any]:
     """Run encoder + projector. Returns the projected maps and the reference frame's raw encoder maps.
 
@@ -53,6 +94,14 @@ def _encode(backbone: Any, tensors: Tensor) -> tuple[list[Tensor], Any]:
             f"{frames_per_sample} frames. Stack the frames along the channel axis, reference first."
         )
     frames = tensors.reshape(batch, frames_per_sample, -1, height, width)
+
+    if (
+        getattr(backbone, "temporal_cache_frames", 0) > 0
+        and not torch.is_grad_enabled()
+        and not backbone.training
+        and getattr(backbone, "cross_attn_projector", None) is None
+    ):
+        return fusion(_project_cached(backbone, frames)), None
 
     if backbone.temporal_context_grad or not torch.is_grad_enabled():
         raw_all = backbone.encoder(frames.flatten(0, 1))
@@ -153,8 +202,35 @@ class Backbone(BackboneBase):
         self.temporal_fusion = None
         if self.temporal_frames > 1:
             self.temporal_fusion = TemporalFusion(out_channels, self.temporal_frames, len(scale_factors))
+        # Streaming inference: projected maps of recent frames, keyed by frame fingerprint. Off at 0.
+        self.temporal_cache_frames = 0
+        self.temporal_cache_hits = 0
+        self.temporal_cache_misses = 0
+        self._temporal_cache: dict[tuple[float, ...], list[Tensor]] = {}
 
         self._export = False
+
+    def set_temporal_feature_cache(self, num_frames: int) -> None:
+        """Reuse projected features of the last ``num_frames`` distinct frames at inference; 0 turns it off.
+
+        For a video model fed a stream, where a context frame was the reference frame of an earlier call: each
+        frame then passes the encoder once instead of once per appearance. Set ``num_frames`` to at least the
+        largest frame offset plus one. Outputs match the uncached model to float rounding.
+
+        Args:
+            num_frames: Number of frames whose features are kept, or 0 to disable and drop them.
+        """
+        if num_frames < 0:
+            raise ValueError(f"num_frames must be non-negative, got {num_frames}")
+        self.temporal_cache_frames = int(num_frames)
+        self.temporal_cache_hits = 0
+        self.temporal_cache_misses = 0
+        self._temporal_cache = {}
+
+    def train(self, mode: bool = True) -> "Backbone":
+        """Set the training mode, dropping cached frame features computed with the weights so far."""
+        self._temporal_cache = {}
+        return super().train(mode)
 
     def _build_encoder(
         self,
