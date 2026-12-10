@@ -28,7 +28,7 @@ from numpy.typing import NDArray
 from scipy.spatial.transform import Rotation
 
 __doctest_requires__ = {
-    ("Camera.project", "Camera.undistort"): ["cv2"],
+    ("Camera.project", "Camera.undistort"): ["viame"],
     "draw_covariance_ellipses": ["matplotlib"],
     "kind_legend": ["matplotlib"],
 }
@@ -119,20 +119,19 @@ class Camera:
             >>> camera.project(np.array([1.0, 2.0, 0.0]))
             array([10., 20.])
         """
-        import cv2
+        from viame.utilities.calibration import project_points, rotation_vector
 
         output_shape = points.shape[:-1] + (2,)
         if points.size == 0:
             return np.empty(output_shape, dtype=np.float64)
 
-        rotation_vector = cv2.Rodrigues(self.rotation)[0]
-        projected = cv2.projectPoints(
+        projected = project_points(
             np.ascontiguousarray(points, dtype=np.float64).reshape(-1, 3),
-            rotation_vector,
+            rotation_vector(self.rotation),
             self.translation,
             self.intrinsics,
             self.distortion,
-        )[0]
+        )
         return np.asarray(projected, dtype=np.float64).reshape(output_shape)
 
     def undistort(self, pixels: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -155,22 +154,17 @@ class Camera:
             >>> bool(np.allclose(camera.undistort(camera.project(point)), point[:, :2] / 10.0))
             True
         """
-        import cv2
+        from viame.utilities.calibration import project_points, undistort_points
 
         if pixels.size == 0:
             return np.empty(pixels.shape, dtype=np.float64)
 
-        points = np.ascontiguousarray(pixels, dtype=np.float64).reshape(-1, 1, 2)
-        criteria = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 100, 1e-12)
-        opencv: Any = cv2  # the stubs of OpenCV 4 and 5 each lack one of the two calls below
-        if hasattr(opencv, "undistortPointsIter"):  # OpenCV 4 takes the stopping criteria in a separate function
-            normalized = opencv.undistortPointsIter(points, self.intrinsics, self.distortion, None, None, criteria)
-        else:  # OpenCV 5 removed it and gave undistortPoints a criteria argument
-            normalized = opencv.undistortPoints(points, self.intrinsics, self.distortion, criteria=criteria)
-        # OpenCV reports its last iterate even when the inverse did not converge.
-        rays = np.column_stack((normalized.reshape(-1, 2), np.ones(len(points))))
+        points = np.ascontiguousarray(pixels, dtype=np.float64).reshape(-1, 2)
+        normalized = undistort_points(points, self.intrinsics, self.distortion, iterations=100, tolerance=1e-12)
+        # The inverse reports its last iterate even when it did not converge.
+        rays = np.column_stack((normalized, np.ones(len(points))))
         origin = np.zeros(3)
-        projected = cv2.projectPoints(rays, origin, origin, self.intrinsics, self.distortion)[0]
+        projected = project_points(rays, origin, origin, self.intrinsics, self.distortion)
         if not np.allclose(projected, points, rtol=0.0, atol=1e-6):
             raise ValueError("Camera undistortion did not converge to within 1e-6 pixels.")
         return np.asarray(normalized, dtype=np.float64).reshape(pixels.shape)

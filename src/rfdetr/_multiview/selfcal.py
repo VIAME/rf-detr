@@ -36,7 +36,7 @@ from rfdetr._multiview.common import (
     student_t_weight,
 )
 
-__doctest_requires__ = {("essential_pose", "incremental_init", "undistort_views"): ["cv2"]}
+__doctest_requires__ = {("essential_pose", "incremental_init", "undistort_views"): ["viame"]}
 
 #: Fewest correspondences of views 0 and 1 in a problem, the least the five-point solver needs with margin.
 MIN_PAIR_POINTS: int = 8
@@ -285,21 +285,20 @@ def essential_pose(
         >>> bool(np.allclose(translation, [1., 0., 0.], atol=1e-5) and inliers.all())
         True
     """
-    import cv2
+    from viame.utilities.geometry import find_essential, find_essential_five_point, recover_pose
 
     first_array, second_array = (
         np.ascontiguousarray(first_points, np.float64),
         np.ascontiguousarray(second_points, np.float64),
     )
-    cv2.setRNGSeed(seed)
-    essential, mask = cv2.findEssentialMat(
-        first_array, second_array, np.eye(3), method=cv2.RANSAC, prob=0.999, threshold=float(threshold)
-    )
+    essential, mask = find_essential(first_array, second_array, threshold=float(threshold), confidence=0.999, seed=seed)
     if essential is None or mask is None or mask.sum() < 5:
-        essential, mask = cv2.findEssentialMat(first_array, second_array, np.eye(3), method=cv2.LMEDS, prob=0.999)
-    if essential is None or essential.shape[0] < 3:
-        raise ValueError("OpenCV found no essential matrix for the correspondences")
-    _, rotation, translation, mask = cv2.recoverPose(essential[:3], first_array, second_array, np.eye(3), mask=mask)
+        essential, mask = find_essential_five_point(
+            first_array, second_array, threshold=float(threshold), confidence=0.999, seed=seed
+        )
+    if essential is None or mask is None:
+        raise ValueError("found no essential matrix for the correspondences")
+    rotation, translation, mask, _ = recover_pose(essential, first_array, second_array, mask=mask)
     return (
         np.asarray(rotation, np.float64),
         np.asarray(translation, np.float64).reshape(3) / np.linalg.norm(translation),

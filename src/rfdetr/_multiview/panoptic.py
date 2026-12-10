@@ -34,7 +34,7 @@ from rfdetr._multiview.common import Camera, rescale_covariance
 from rfdetr._multiview.pnp import MIN_POINTS, Problem
 from rfdetr._multiview.selfcal import Observations
 
-__doctest_requires__ = {"read_frames": ["cv2"]}
+__doctest_requires__ = {"read_frames": ["viame", "av"]}
 
 #: HD cameras (panel, node) of VoxelPose's Panoptic protocol.
 CAMERAS: tuple[tuple[int, int], ...] = ((0, 12), (0, 6), (0, 23), (0, 13), (0, 3))
@@ -213,25 +213,41 @@ def read_frames(video: str | Path, wanted: list[int]) -> Generator[tuple[int, ND
         ...
         ValueError: cannot open ...panoptic.py
     """
-    import cv2
+    from viame.video_io.frames import read_frames as decode_frames
 
-    capture = cv2.VideoCapture(str(video))
+    requested = sorted(set(wanted))
+    frames = decode_frames(str(video))
     try:
-        if not capture.isOpened():
-            raise ValueError(f"cannot open {video}")
-        index = 0
-        for requested in sorted(set(wanted)):
-            while index <= requested:
-                # Container frame counts can be wrong. Stop only when the decoder reports the end.
-                if not capture.grab():
-                    raise ValueError(f"{video} ends at frame {index}, before frame {requested}")
-                index += 1
-            found, image = capture.retrieve()
-            if not found or image is None:
-                raise ValueError(f"cannot decode frame {requested} of {video}")
-            yield requested, np.ascontiguousarray(image[..., ::-1], dtype=np.uint8)
+        # Decoding the first frame is what opens the container, so a missing video is reported even with nothing to read.
+        first = next(frames, None)
+    except Exception as error:
+        frames.close()
+        raise ValueError(f"cannot open {video}") from error
+    try:
+        if not requested:
+            return
+        if first is None:
+            raise ValueError(f"{video} ends at frame 0, before frame {requested[0]}")
+        pending = iter(requested)
+        target = next(pending)
+        count = 0
+        # Container frame counts can be wrong. Stop only when the decoder reports the end.
+        for image, _ in _chain_first(first, frames):
+            count += 1
+            if count - 1 == target:
+                yield target, np.ascontiguousarray(image, dtype=np.uint8)
+                target = next(pending, None)
+                if target is None:
+                    return
+        raise ValueError(f"{video} ends at frame {count}, before frame {target}")
     finally:
-        capture.release()
+        frames.close()
+
+
+def _chain_first(first: Any, rest: Iterator[Any]) -> Iterator[Any]:
+    """Yield an already-decoded first item, then the remainder of its generator."""
+    yield first
+    yield from rest
 
 
 def predict_people(

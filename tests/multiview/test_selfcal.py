@@ -31,7 +31,10 @@ from rfdetr._multiview.selfcal import (
     view_precisions,
     window_rows,
 )
-from tests._markers import _requires_opencv
+from importlib.util import find_spec
+
+#: The geometry and video decoding come from VIAME in this fork, not OpenCV.
+_requires_viame = pytest.mark.skipif(find_spec("viame") is None, reason="needs the viame package")
 
 __doctest_requires__ = {"_observations": ["cv2"]}
 
@@ -168,7 +171,7 @@ class TestSimilarityAlign:
         assert np.linalg.det(alignment) == pytest.approx(1.0)
 
 
-@_requires_opencv
+@_requires_viame
 class TestTriangulate:
     """Finding 3D points from their images in several cameras."""
 
@@ -205,7 +208,7 @@ class TestTriangulate:
         np.testing.assert_allclose(distance, 0.0, atol=1e-12)
 
 
-@_requires_opencv
+@_requires_viame
 class TestViewPrecisions:
     """Turning model uncertainty into a precision for every view of every point."""
 
@@ -228,7 +231,7 @@ class TestViewPrecisions:
         assert np.linalg.eigvalsh(precision).min() > 0
 
 
-@_requires_opencv
+@_requires_viame
 class TestBundleAdjust:
     """Refining the cameras and the 3D points together."""
 
@@ -345,7 +348,7 @@ class TestRigErrors:
             rig_errors(*_gauge_frame(cameras[:2], points), cameras[:2], points)
 
 
-@_requires_opencv
+@_requires_viame
 class TestWindowRows:
     """Grouping correspondences into problems of consecutive frames."""
 
@@ -376,7 +379,7 @@ class TestWindowRows:
         assert [np.unique(obs.frame[group]).tolist() for group in groups] == [[0], [24, 36]]
 
 
-@_requires_opencv
+@_requires_viame
 class TestIncrementalInit:
     """The common starting reconstruction of every row of the ladder."""
 
@@ -408,7 +411,7 @@ class TestIncrementalInit:
         np.testing.assert_array_equal(ransac.call_args.args[1][:, 0], np.arange(7))
 
 
-@_requires_opencv
+@_requires_viame
 class TestRigLadder:
     """Running every weighting row on the same rig problems."""
 

@@ -40,7 +40,10 @@ from rfdetr._multiview.common import (
     student_t_weight,
 )
 from rfdetr.utilities.imports import _IS_MATPLOTLIB_INSTALLED
-from tests._markers import _requires_opencv
+from importlib.util import find_spec
+
+#: The geometry and video decoding come from VIAME in this fork, not OpenCV.
+_requires_viame = pytest.mark.skipif(find_spec("viame") is None, reason="needs the viame package")
 
 _requires_matplotlib = pytest.mark.skipif(not _IS_MATPLOTLIB_INSTALLED, reason="matplotlib is not installed")
 
@@ -50,7 +53,7 @@ _CovarianceInputs = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 class TestCamera:
     """Projection, undistortion and pose of the camera model."""
 
-    @_requires_opencv
+    @_requires_viame
     def test_undistort_inverts_project(self, camera: Camera, scene: tuple[np.ndarray, np.ndarray]) -> None:
         """Undistorting projected pixels gives back the normalized camera coordinates of the same 3D points."""
         points, pixels = scene
@@ -61,16 +64,14 @@ class TestCamera:
         """The camera centre, mapped into the camera frame, lands on the origin."""
         np.testing.assert_allclose(camera.rotation @ camera.centre + camera.translation, 0.0, atol=1e-9)
 
-    @_requires_opencv
+    @_requires_viame
     def test_undistort_rejects_an_inaccurate_inverse(
         self, monkeypatch: pytest.MonkeyPatch, mocker: MockerFixture
     ) -> None:
-        """Strong monotonic distortion must not silently return OpenCV's unconverged iterate."""
-        import cv2
+        """Strong monotonic distortion must not silently return an unconverged iterate."""
+        from viame.utilities import calibration
 
-        monkeypatch.setattr(
-            cv2, "undistortPointsIter", mocker.Mock(return_value=np.array([[[2.82, 0.0]]])), raising=False
-        )
+        monkeypatch.setattr(calibration, "undistort_points", mocker.Mock(return_value=np.array([[2.82, 0.0]])))
         camera = Camera(np.eye(3), np.array([2.0, 0.0, 0.0, 0.0, 0.0]), np.eye(3), np.zeros(3))
         pixel = camera.project(np.array([1.0, 0.0, 1.0]))
         with pytest.raises(ValueError, match="undistortion did not converge"):
@@ -83,7 +84,7 @@ class TestCamera:
         with pytest.raises(ValueError, match="skew"):
             replace(camera, intrinsics=intrinsics)
 
-    @_requires_opencv
+    @_requires_viame
     def test_project_and_undistort_preserve_empty_shapes(self, camera: Camera) -> None:
         """An empty batch preserves the leading dimensions and returns float64 coordinates."""
         pixels = camera.project(np.empty((2, 0, 3), dtype=np.float32))
@@ -93,7 +94,7 @@ class TestCamera:
         assert normalized.shape == (2, 0, 2)
         assert normalized.dtype == np.float64
 
-    @_requires_opencv
+    @_requires_viame
     def test_project_and_undistort_preserve_batch_shape(
         self, camera: Camera, scene: tuple[np.ndarray, np.ndarray]
     ) -> None:
@@ -105,21 +106,21 @@ class TestCamera:
         )
 
 
-@_requires_opencv
+@_requires_viame
 class TestDistortion:
     """The derivative of the lens distortion map."""
 
     def test_jacobian_matches_finite_differences(self, camera: Camera) -> None:
         """The analytic Jacobian of the distortion agrees with a numeric derivative taken by small steps."""
-        import cv2
+        from viame.utilities.calibration import project_points
 
         normalized = np.array([[0.1, -0.2], [0.3, 0.25]])
         step = 1e-6
-        # Perturb each normalized coordinate at unit depth so OpenCV applies only lens distortion.
+        # Perturb each normalized coordinate at unit depth so the projection applies only lens distortion.
         directions = np.eye(2)[:, None, :]
         samples = normalized + step * np.stack([directions, -directions])
         points = np.column_stack([samples.reshape(-1, 2), np.ones(samples.size // 2)])
-        projected = cv2.projectPoints(points, np.zeros(3), np.zeros(3), np.eye(3), camera.distortion)[0]
+        projected = project_points(points, np.zeros(3), np.zeros(3), np.eye(3), camera.distortion)
         forward, backward = projected.reshape(samples.shape)
         numeric = (forward - backward).transpose(1, 2, 0) / (2 * step)
         np.testing.assert_allclose(distort_jacobian(normalized, camera.distortion), numeric, atol=1e-6)

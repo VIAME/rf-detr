@@ -22,7 +22,10 @@ from scipy.spatial.transform import Rotation
 
 from rfdetr._multiview import panoptic
 from rfdetr._multiview.common import Camera
-from tests._markers import _requires_opencv
+from importlib.util import find_spec
+
+#: The geometry and video decoding come from VIAME in this fork, not OpenCV.
+_requires_viame = pytest.mark.skipif(find_spec("viame") is None, reason="needs the viame package")
 
 _Scene = tuple[list[dict[str, NDArray[Any]]], dict[str, NDArray[Any]]]
 _Rig = tuple[list[Camera], list[dict[str, NDArray[Any]]], list[dict[str, NDArray[Any]]]]
@@ -120,7 +123,7 @@ class TestLoadFrames:
         assert [int(frame["frame"]) for frame in panoptic.load_frames(pose_dir, interval=2)] == [1, 3]
 
 
-@_requires_opencv
+@_requires_viame
 class TestGtBoxes:
     """Boxes drawn around the projected ground-truth joints."""
 
@@ -158,26 +161,29 @@ class TestMatchBoxes:
         assert panoptic.match_boxes(np.zeros((0, 4)), np.array([[0.0, 0, 1, 1]])) == []
 
 
-@_requires_opencv
+@_requires_viame
 class TestVideo:
     """Reading frames from a video and running a model over them."""
 
     @pytest.fixture
     def video(self, tmp_path: Path) -> Path:
-        """A 6-frame MJPG video whose frame ``i`` is a flat image of intensity ``40 * i``.
+        """A 6-frame lossless video whose frame ``i`` is a flat image of intensity ``40 * i``.
 
         Examples:
             A pytest fixture, injected by name, so the example is skipped.
 
             >>> video  # doctest: +SKIP
         """
-        import cv2
+        import av
 
         path = tmp_path / "clip.avi"
-        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (32, 24))
-        for index in range(6):
-            writer.write(np.full((24, 32, 3), 40 * index, np.uint8))
-        writer.release()
+        with av.open(str(path), "w") as container:
+            stream = container.add_stream("ffv1", rate=10)
+            stream.width, stream.height, stream.pix_fmt = 32, 24, "yuv444p"
+            for index in range(6):
+                frame = av.VideoFrame.from_ndarray(np.full((24, 32, 3), 40 * index, np.uint8), format="rgb24")
+                container.mux(stream.encode(frame))
+            container.mux(stream.encode())
         return path
 
     def test_reads_only_the_wanted_frames_in_order(self, video: Path) -> None:
@@ -208,29 +214,29 @@ class TestVideo:
         wanted: list[int],
         finish: Callable[[Iterator[tuple[int, NDArray[np.uint8]]]], object],
     ) -> None:
-        """The capture closes without extra reads on completion or when the caller closes the iterator."""
-        import cv2
+        """The decoder closes without extra reads on completion or when the caller closes the iterator."""
+        from viame.video_io import frames as video_frames
 
-        capture = mocker.Mock(spec=cv2.VideoCapture)
-        capture.isOpened.return_value = True
-        capture.get.return_value = 0
-        capture.grab.return_value = True
-        capture.read.return_value = capture.retrieve.return_value = (
-            True,
-            np.array([[[1, 2, 3], [4, 5, 6]]], dtype=np.uint8),
-        )
-        open_video = mocker.patch.object(cv2, "VideoCapture", autospec=True, return_value=capture)
+        decoded: list[int] = []
+        closed: list[bool] = []
+
+        def decoder(path: str) -> Iterator[tuple[NDArray[np.uint8], int]]:
+            try:
+                for number in range(100):
+                    decoded.append(number)
+                    yield np.array([[[1, 2, 3], [4, 5, 6]]], dtype=np.uint8), number
+            finally:
+                closed.append(True)
+
+        open_video = mocker.patch.object(video_frames, "read_frames", autospec=True, side_effect=decoder)
         frames = panoptic.read_frames("clip.avi", wanted)
         index, rgb = next(frames)
         finish(frames)
         open_video.assert_called_once_with("clip.avi")
-        assert capture.grab.call_count == 5
-        capture.retrieve.assert_called_once_with()
-        capture.read.assert_not_called()
-        capture.get.assert_not_called()
-        capture.release.assert_called_once_with()
+        assert decoded == [0, 1, 2, 3, 4]
+        assert closed == [True]
         assert index == 4 and rgb.dtype == np.uint8 and rgb.flags.c_contiguous
-        np.testing.assert_array_equal(rgb, [[[3, 2, 1], [6, 5, 4]]])
+        np.testing.assert_array_equal(rgb, [[[1, 2, 3], [4, 5, 6]]])
 
     def test_predict_people_stacks_detections_of_every_wanted_frame(self, video: Path, mocker: MockerFixture) -> None:
         """Detections from every wanted frame are stacked into one set of arrays, and the model gets the threshold."""
@@ -283,7 +289,7 @@ class TestPredictPeopleErrors:
         reader.close.assert_called_once_with()
 
 
-@_requires_opencv
+@_requires_viame
 class TestBuildProblems:
     """Turning detections and ground truth into pose problems."""
 
@@ -367,7 +373,7 @@ class TestBuildProblems:
             panoptic.build_problems(frames, camera, det, window=1, min_points=100)
 
 
-@_requires_opencv
+@_requires_viame
 class TestBuildObservations:
     """Stacking the joints that several views see of the same person."""
 

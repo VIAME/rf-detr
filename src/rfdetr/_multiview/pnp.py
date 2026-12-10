@@ -35,7 +35,7 @@ from rfdetr._multiview.common import (
     student_t_weight,
 )
 
-__doctest_requires__ = {("ransac", "fit_nu", "pose_ladder"): ["cv2"]}
+__doctest_requires__ = {("ransac", "fit_nu", "pose_ladder"): ["viame"]}
 
 #: Fewest keypoints of a problem (EPnP needs four; two more keep near-degenerate sets out).
 MIN_POINTS: int = 6
@@ -209,28 +209,24 @@ def ransac(
         >>> bool(np.abs(translation - camera.translation).max() < 1e-3)
         True
     """
-    import cv2
+    from viame.utilities.calibration import rodrigues, solve_pnp, solve_pnp_ransac
 
-    cv2.setRNGSeed(seed)
-    found, rotation_vector, translation, inliers = cv2.solvePnPRansac(
+    # The consensus fit is already refined over the inliers by Levenberg-Marquardt.
+    rotation_vector, translation, inliers = solve_pnp_ransac(
         points,
         pixels,
         camera.intrinsics,
         camera.distortion,
-        iterationsCount=200,
-        reprojectionError=RANSAC_PX,
-        flags=cv2.SOLVEPNP_EPNP,
+        threshold=RANSAC_PX,
+        confidence=0.99,
+        max_iterations=200,
+        seed=seed,
     )
-    if found and inliers is not None and len(inliers) >= 4:
-        rows = inliers[:, 0]
-        rotation_vector, translation = cv2.solvePnPRefineLM(
-            points[rows], pixels[rows], camera.intrinsics, camera.distortion, rotation_vector, translation
-        )
-    else:
-        _, rotation_vector, translation = cv2.solvePnP(
-            points, pixels, camera.intrinsics, camera.distortion, flags=cv2.SOLVEPNP_EPNP
-        )
-    return np.asarray(cv2.Rodrigues(rotation_vector)[0], dtype=np.float64), np.asarray(
+    if rotation_vector is None or inliers is None or inliers.sum() < 4:
+        rotation_vector, translation = solve_pnp(points, pixels, camera.intrinsics, camera.distortion)
+    if rotation_vector is None:
+        raise ValueError("PnP found no pose for the correspondences")
+    return np.asarray(rodrigues(rotation_vector), dtype=np.float64), np.asarray(
         translation, dtype=np.float64
     ).reshape(3)
 

@@ -25,7 +25,10 @@ from rfdetr._multiview.pnp import (
     robust,
     solve,
 )
-from tests._markers import _requires_opencv
+from importlib.util import find_spec
+
+#: The geometry and video decoding come from VIAME in this fork, not OpenCV.
+_requires_viame = pytest.mark.skipif(find_spec("viame") is None, reason="needs the viame package")
 
 _Scene = tuple[np.ndarray, np.ndarray]
 _Pose = tuple[np.ndarray, np.ndarray]
@@ -57,7 +60,7 @@ class TestPoseErrors:
         assert pose_errors(camera.rotation[None], moved[None], camera)[1][0] == pytest.approx(30.0)
 
 
-@_requires_opencv
+@_requires_viame
 class TestSolve:
     """The weighted least-squares pose solver."""
 
@@ -129,7 +132,7 @@ class TestSolve:
         np.testing.assert_array_equal(translation, start_translation)
 
 
-@_requires_opencv
+@_requires_viame
 class TestRobust:
     """The Student-t reweighting on top of the solver."""
 
@@ -188,7 +191,7 @@ class TestPrecision:
         np.testing.assert_allclose(actual_second, np.concatenate([plain_first, plain_second[1:]]))
 
 
-@_requires_opencv
+@_requires_viame
 class TestRansac:
     """The OpenCV RANSAC baseline."""
 
@@ -199,7 +202,7 @@ class TestRansac:
         assert pose_errors(rotation[None], translation[None], camera)[1][0] < 1.0
 
 
-@_requires_opencv
+@_requires_viame
 class TestLadder:
     """Running every weighting row on the same problems."""
 
